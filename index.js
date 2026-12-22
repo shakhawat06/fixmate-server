@@ -1,7 +1,7 @@
 import express from 'express'
 import cors from 'cors'
 import 'dotenv/config'
-import { MongoClient } from 'mongodb';
+import { MongoClient, ObjectId } from 'mongodb';
 
 const app = express()
 const port = process.env.PORT || 8000
@@ -13,13 +13,13 @@ app.use(cors())
 const client = new MongoClient(process.env.MONGODB_CLIENT);
 
 export async function connectToMongoDB() {
-  try {
-    await client.connect();
-    console.log("You successfully connected to MongoDB!");
-    return client;
-  } catch (err) {
-    console.dir(err);
-  }
+    try {
+        await client.connect();
+        console.log("You successfully connected to MongoDB!");
+        return client;
+    } catch (err) {
+        console.dir(err);
+    }
 }
 
 const mongoConnection = await connectToMongoDB()
@@ -31,14 +31,14 @@ app.get('/', (req, res) => {
     res.send('Hello world')
 })
 
-app.get('/user', async (req, res) => {
+app.get('/users', async (req, res) => {
     const result = await userCollection.find().toArray()
     res.send(result)
 })
 
 app.post('/add-service', async (req, res) => {
     const data = req.body
-    const result=  await serviceCollection.insertOne(data)
+    const result = await serviceCollection.insertOne(data)
     res.send(result)
 })
 
@@ -52,6 +52,23 @@ app.get('/services', async (req, res) => {
     const result = await serviceCollection.find(query).toArray()
 
     res.send(result)
+})
+
+app.get('/services/:id', async (req, res) => {
+    const { id } = await req.params
+    const result = await serviceCollection.findOne({ _id: new ObjectId(id) })
+    res.send(result)
+})
+
+app.patch('/services/:id', async (req, res) => {
+    const { _id, ...data } = await req.body
+    const { id } = await req.params
+
+    const result = await serviceCollection.updateOne(
+        { _id: new ObjectId(id) },
+        { $set: data }
+    )
+    res.json(result)
 })
 
 app.listen(port, () => {
