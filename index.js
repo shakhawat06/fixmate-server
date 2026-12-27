@@ -92,6 +92,14 @@ app.patch('/request/:id', async (req, res) => {
     res.send(result)
 })
 
+app.delete('/request/:id', async (req, res) => {
+    const {id} = req.params
+    const result = await requestCollection.deleteOne({_id: new ObjectId(id) })
+    res.send(result)
+    console.log(result);
+    
+})
+
 app.get('/in-progress/:technicianEmail', async (req, res) => {
     const { technicianEmail } = req.params
     const results = await requestCollection.find({ technicianEmail: technicianEmail }).toArray()
