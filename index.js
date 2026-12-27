@@ -92,6 +92,12 @@ app.patch('/request/:id', async (req, res) => {
     res.send(result)
 })
 
+app.patch('/request/cancleRequest/:id', async(req, res) => {
+    const {id} = req.params
+    const result = await requestCollection.updateOne({ _id: new ObjectId(id) }, { $set: {status: 'cancled'} })
+    res.send(result)
+})
+
 app.delete('/request/:id', async (req, res) => {
     const {id} = req.params
     const result = await requestCollection.deleteOne({_id: new ObjectId(id) })
