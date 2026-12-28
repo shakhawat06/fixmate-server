@@ -50,8 +50,6 @@ app.post('/add-service', async (req, res) => {
     res.send(result)
 })
 
-// GET /services            -> all services
-// GET /services?technicianEmail=... -> only that technician's services
 app.get('/services', async (req, res) => {
     const { technicianEmail } = req.query
 
