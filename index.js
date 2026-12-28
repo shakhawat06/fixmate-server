@@ -16,16 +16,14 @@ app.use(express.json())
 app.use(cors())
 
 
-const client = new MongoClient(process.env.MONGODB_CLIENT);
+// Reuse one client across warm serverless invocations instead of
+// opening a new connection pool per request on Vercel.
+const client = globalThis.__mongoClient ??= new MongoClient(process.env.MONGODB_CLIENT, { maxPoolSize: 5 });
 
 export async function connectToMongoDB() {
-    try {
-        await client.connect();
-        console.log("You successfully connected to MongoDB!");
-        return client;
-    } catch (err) {
-        console.dir(err);
-    }
+    await client.connect();
+    console.log("You successfully connected to MongoDB!");
+    return client;
 }
 
 const mongoConnection = await connectToMongoDB()
@@ -279,6 +277,12 @@ app.post('/verify-payment', async (req, res) => {
 
 
 
-app.listen(port, () => {
-    console.log(`Server is running at: http://localhost:${port}`);
-})
+// Vercel invokes the exported app as a serverless function; only bind a
+// port for local / traditional Node hosting.
+export default app
+
+if (process.env.VERCEL !== '1') {
+    app.listen(port, () => {
+        console.log(`Server is running at: http://localhost:${port}`);
+    })
+}
