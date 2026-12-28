@@ -2,8 +2,14 @@ import express from 'express'
 import cors from 'cors'
 import 'dotenv/config'
 import { MongoClient, ObjectId } from 'mongodb';
+import Stripe from 'stripe';
 
 const app = express()
+
+const stripe = process.env.STRIPE_SECRET_KEY
+    ? new Stripe(process.env.STRIPE_SECRET_KEY)
+    : null
+const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:3000'
 const port = process.env.PORT || 8000
 
 app.use(express.json())
@@ -131,33 +137,121 @@ app.get('/request/:id', async (req, res) => {
     res.send(result)
 })
 
-// Records a payment for a booking and marks the booking as completed.
-app.post('/payments', async (req, res) => {
-    const { bookingId, amount, method, cardLast4 } = req.body
+app.get('/bookings', async (req, res) => {
+    res.send(await requestCollection.find().sort({ _id: -1 }).toArray())
+})
 
-    if (!bookingId || amount === undefined) {
-        return res.status(400).send({ message: 'bookingId and amount are required' })
+app.get('/payments', async (req, res) => {
+    res.send(await paymentCollection.find().sort({ paidAt: -1 }).toArray())
+})
+
+app.get('/payments/:customerEmail', async (req, res) => {
+    const result = await paymentCollection.find({ customerEmail: req.params.customerEmail }).sort({ paidAt: -1 }).toArray()
+    res.send(result)
+})
+
+// --- Stripe Checkout (no webhook) -------------------------------------------
+// Flow: create a Checkout Session -> redirect to Stripe -> on return the
+// success page calls /verify-payment, which re-checks the session with
+// Stripe before recording anything. The amount always comes from the
+// booking on the server, never from the client.
+
+const toCents = (dollars) => Math.round(Number(dollars) * 100)
+
+async function getPayableBooking(bookingId) {
+    if (!bookingId || !ObjectId.isValid(bookingId)) return { error: [400, 'Invalid booking id'] }
+    const booking = await requestCollection.findOne({ _id: new ObjectId(bookingId) })
+    if (!booking) return { error: [404, 'Booking not found'] }
+    if (booking.status === 'completed') return { error: [409, 'This booking is already paid.'] }
+    if (booking.status === 'cancled' || booking.status === 'cancelled') {
+        return { error: [409, 'This booking was cancelled.'] }
     }
-    if (!ObjectId.isValid(bookingId)) {
-        return res.status(400).send({ message: 'Invalid booking id' })
+    if (!toCents(booking.price)) return { error: [400, 'Booking has no valid price.'] }
+    return { booking }
+}
+
+app.post('/create-checkout-session', async (req, res) => {
+    if (!stripe) return res.status(500).send({ message: 'Stripe is not configured on the server.' })
+
+    const { bookingId } = req.body
+    const { booking, error } = await getPayableBooking(bookingId)
+    if (error) return res.status(error[0]).send({ message: error[1] })
+
+    try {
+        const session = await stripe.checkout.sessions.create({
+            mode: 'payment',
+            allowed_payment_method_types: ['card'],
+            line_items: [{
+                quantity: 1,
+                price_data: {
+                    currency: 'usd',
+                    unit_amount: toCents(booking.price),
+                    product_data: { name: booking.title || 'FixMate service' }
+                }
+            }],
+            success_url: `${CLIENT_URL}/dashboard/customer/bookings/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+            cancel_url: `${CLIENT_URL}/dashboard/customer/bookings/payment/${bookingId}?canceled=1`,
+            metadata: { bookingId },
+            payment_intent_data: { metadata: { bookingId } }
+        })
+        res.send({ url: session.url, sessionId: session.id })
+    } catch (err) {
+        console.error('Stripe checkout session failed:', err.message)
+        res.status(502).send({ message: 'Could not start Stripe checkout. Please try again.' })
+    }
+})
+
+// Called once, when the customer returns from Stripe. Verifies the session
+// directly with Stripe (no webhook) and is safe to call more than once.
+app.post('/verify-payment', async (req, res) => {
+    if (!stripe) return res.status(500).send({ message: 'Stripe is not configured on the server.' })
+
+    const { sessionId } = req.body
+    if (!sessionId) return res.status(400).send({ message: 'sessionId is required' })
+
+    let session
+    try {
+        session = await stripe.checkout.sessions.retrieve(sessionId)
+    } catch {
+        return res.status(404).send({ message: 'Stripe checkout session not found.' })
+    }
+
+    if (session.payment_status !== 'paid') {
+        return res.status(402).send({ message: 'Payment has not completed on Stripe yet.' })
+    }
+
+    const bookingId = session.metadata?.bookingId
+    if (!bookingId || !ObjectId.isValid(bookingId)) {
+        return res.status(400).send({ message: 'Session has no valid booking.' })
+    }
+
+    // Repeat verify of an already-recorded session: return it, don't duplicate.
+    const existing = await paymentCollection.findOne({ stripeCheckoutSessionId: sessionId })
+    if (existing) {
+        return res.send({ acknowledged: true, paymentId: existing._id, amount: existing.amount, status: 'paid' })
     }
 
     const booking = await requestCollection.findOne({ _id: new ObjectId(bookingId) })
-    if (!booking) {
-        return res.status(404).send({ message: 'Booking not found' })
-    }
+    if (!booking) return res.status(404).send({ message: 'Booking not found' })
     if (booking.status === 'completed') {
         return res.status(409).send({ message: 'This booking is already paid.' })
+    }
+    if (booking.status === 'cancled' || booking.status === 'cancelled') {
+        return res.status(409).send({ message: 'This booking was cancelled.' })
+    }
+    if (session.amount_total !== toCents(booking.price)) {
+        return res.status(400).send({ message: 'Paid amount does not match the booking price.' })
     }
 
     const payment = {
         bookingId,
         serviceId: booking.serviceId,
         title: booking.title,
-        amount: Number(amount),
+        amount: booking.price,
         currency: 'USD',
-        method: method || 'card',
-        cardLast4: cardLast4 || null,
+        method: 'stripe',
+        stripeCheckoutSessionId: session.id,
+        stripePaymentIntentId: session.payment_intent || null,
         customerEmail: booking.userEmail,
         technicianEmail: booking.technicianEmail,
         status: 'paid',
